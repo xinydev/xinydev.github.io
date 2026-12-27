@@ -1,0 +1,69 @@
+name: Update contribution data
+
+on:
+  schedule:
+    - cron: "17 2 * * *"        # daily, 10:17 in Beijing at the earliest; GitHub delays and drops runs set on the hour
+  workflow_dispatch:
+  push:
+    branches: [main]            # the data commit below is pushed with GITHUB_TOKEN, which starts no new run
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    outputs:
+      collected: ${{ steps.collect.outcome }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Test the collector
+        working-directory: scripts
+        run: python3 -B -m unittest
+
+      - name: Collect upstream commits
+        id: collect
+        continue-on-error: true   # still deploy what is published; the last step of the run reports it
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/collect.py
+
+      - name: Commit refreshed data
+        run: |
+          git add data.json data.js
+          if git diff --cached --quiet; then
+            echo "Contribution data is unchanged."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: refresh contribution data $(date -u +%F)"
+          git push
+
+      - name: Upload site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: .
+
+  deploy:
+    needs: update
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+      - name: Fail the run if collecting failed
+        if: needs.update.outputs.collected == 'failure'
+        run: |
+          echo "::error::The site was deployed, but some repositories could not be searched. See the step 'Collect upstream commits'."
+          exit 1

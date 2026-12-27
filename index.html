@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Xin Yang (xinydev) · From control planes to cache lines</title>
+<meta name="description" content="Xin Yang (xinydev), systems and performance engineer. Merged upstream work in jemalloc, SPDK, the Linux kernel, Arm Telemetry Solution, Kubernetes, Knative, CloudEvents and Celery.">
+<meta name="theme-color" media="(prefers-color-scheme:light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme:dark)" content="#0a0a0b">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Xin Yang · From control planes to cache lines">
+<meta property="og:description" content="Systems and performance engineer: jemalloc hot paths, SPDK storage, Arm CPU telemetry, Kubernetes and Knative.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cstyle%3Epath{fill:%230c0c0d}@media(prefers-color-scheme:dark){path{fill:%23ededef}}%3C/style%3E%3Cpath d='M4 4h11v11H4zM17 4h11v11H17zM4 17h11v11H4z'/%3E%3Crect x='17' y='17' width='11' height='11' fill='%23f2500d'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+/* Neutral ground, one typeface with its mono for figure labels, four sizes.
+   Orange has one job: it marks what a commit changed. */
+@font-face{font-family:Geist;src:url(fonts/geist.woff2) format("woff2");font-weight:300 700;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(fonts/geist-mono.woff2) format("woff2");font-weight:300 600;font-display:swap}
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#fff,#0a0a0b); --fg:light-dark(#0c0c0d,#ededef); --mid:light-dark(#6b6b72,#92929b);
+  --line:light-dark(#e9e9ec,#1f1f22); --ghost:light-dark(#d3d3d8,#38383d); --hot:light-dark(#f2500d,#ff6427); --hot-text:light-dark(#c43a00,#ff7a45);
+  --sans:Geist,Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; --mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --ease:cubic-bezier(.2,.7,.2,1);
+}
+@supports not (color:light-dark(#000,#fff)){:root{color-scheme:light;--bg:#fff;--fg:#0c0c0d;--mid:#6b6b72;--line:#e9e9ec;--ghost:#d3d3d8;--hot:#f2500d;--hot-text:#c43a00}}
+[data-theme=light]{color-scheme:light}[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:400 16px/1.5 var(--sans);letter-spacing:-.006em;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+h1,h2,h3,p,ul,ol,dl,dd{margin:0;padding:0;font:inherit}ul,ol{list-style:none}b{font-weight:500}
+a{color:inherit;text-decoration:none}
+:focus-visible{outline:2px solid var(--hot);outline-offset:4px;border-radius:3px}
+::selection{background:var(--fg);color:var(--bg)}
+.page{max-width:1200px;margin-inline:auto;padding-inline:max(40px,env(safe-area-inset-left))}
+
+.bar{display:flex;align-items:center;justify-content:space-between;padding-top:28px;font-size:15px}
+.mark{display:flex;align-items:center;gap:10px;font-weight:500}
+.mark i{width:11px;height:11px;background:var(--hot)}
+.bar nav{display:flex;align-items:center;gap:26px;color:var(--mid)}
+.bar nav a{transition:color .2s}.bar nav a:hover{color:var(--fg)}
+#theme{display:grid;place-items:center;width:30px;height:30px;margin:-8px -8px -8px -12px;padding:0;border:0;background:none;color:var(--mid);cursor:pointer;transition:color .2s}
+#theme:hover{color:var(--fg)}
+
+.intro{padding:clamp(56px,10.5vh,112px) 0 clamp(48px,7.4vh,78px)}
+h1,h2{font-size:20px;font-weight:500;letter-spacing:-.015em;color:var(--mid);text-wrap:balance}
+h1 b,h2 b,.path b{color:var(--fg)}
+.path{margin-top:16px;font-size:42px;font-weight:500;line-height:1.2;letter-spacing:-.034em;color:var(--mid);text-wrap:pretty}
+.path span{display:block}
+.path b{white-space:nowrap}
+.path a{white-space:nowrap;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.15em;text-decoration-color:var(--ghost);transition:color .2s,text-decoration-color .2s}
+.path a:hover{color:var(--fg);text-decoration-color:currentColor}
+
+/* selected work: a drawing on top, one sentence below */
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;margin-top:22px;border:1px solid var(--line);border-radius:14px;background:var(--line);overflow:hidden}
+.cell{display:grid;grid-row:span 3;grid-template-rows:subgrid;row-gap:0;min-width:0;padding:22px 26px 26px;background:var(--bg)}
+.wide{grid-column:span 2}
+.cell header{display:flex;justify-content:space-between;align-items:baseline}
+.cell h3{font-size:18px;font-weight:500;letter-spacing:-.018em}
+.cell h3 small{margin-left:.35em;font-size:15px;font-weight:400;letter-spacing:-.006em;color:var(--mid)}
+.sha{font:400 12px/1.5 var(--mono);letter-spacing:0;color:var(--mid);transition:color .2s}
+a.sha:hover{color:var(--fg)}
+a.sha::after{content:"\2197";margin-left:.4em}
+.fig{position:relative;container-type:inline-size;display:grid;align-content:center;min-height:270px;padding-block:34px 30px;font:400 12px/1.5 var(--mono);letter-spacing:0;color:var(--mid)}
+.cell>p{max-width:37em;color:var(--mid);text-wrap:pretty}
+.cell>p b{color:var(--fg)}
+.stat{font:400 14px/1.35 var(--sans);letter-spacing:-.006em;color:var(--mid);white-space:nowrap}
+.stat b{display:block;font-size:40px;font-weight:500;line-height:1.05;letter-spacing:-.035em;font-variant-numeric:tabular-nums;color:var(--fg)}
+
+/* one square is one 64-byte cache line, or one CPU */
+.sq{display:grid;gap:4px}
+.sq i{aspect-ratio:1;border-radius:2px;background:var(--fg);box-shadow:inset 0 0 0 1px transparent;transition:background-color .3s,box-shadow .3s,clip-path .3s;transition-delay:calc(var(--i,0)*11ms)}
+.sq .out{background:transparent;box-shadow:inset 0 0 0 1px var(--ghost)}
+.was .sq .out{background:var(--hot);box-shadow:inset 0 0 0 1px var(--hot)}
+.sq .one{background:var(--hot)}
+.stack{position:relative;display:grid;gap:7px;padding-bottom:18px}
+.stack p{display:flex;justify-content:space-between;margin-top:13px}
+.stack p:first-child{margin-top:0}
+.stack .gone{color:var(--hot-text)}.stack .then,.was .stack .gone{display:none}.was .stack .then{display:block}
+.stack .sq{grid-template-columns:repeat(32,minmax(0,1fr))}
+.stack .half{clip-path:inset(0 50% 0 0)}.was .stack .half{clip-path:inset(0)}
+.stack .stat{position:absolute;right:0;bottom:0;text-align:right}
+@container (max-width:560px){.stack .sq{grid-template-columns:repeat(16,minmax(0,1fr))}.stack p:nth-of-type(3){margin-top:30px}}
+.cpus{display:flex;align-items:end;justify-content:space-between;gap:20px}
+.cpus>div:first-child{flex:0 1 188px;min-width:0}
+.cpus p{margin-bottom:9px}
+.cpus .sq{grid-template-columns:repeat(10,minmax(0,1fr))}
+.cpus .stat{text-align:right}
+
+/* tcache GC pacing */
+.pace{display:grid;grid-template-columns:minmax(0,1fr) 118px;column-gap:40px;align-items:end}
+.pace svg{display:block;width:100%;height:132px;overflow:visible}
+.pace text{font:400 12px var(--mono);fill:var(--mid)}
+.pace .stat{text-align:right}
+.pace label{display:grid;grid-template-columns:auto minmax(0,1fr) 5.8em;align-items:center;gap:16px;margin-top:22px;color:var(--mid)}
+.pace output{text-align:right;color:var(--fg)}
+input[type=range]{appearance:none;-webkit-appearance:none;width:100%;height:22px;margin:0;background:linear-gradient(var(--ghost),var(--ghost)) center/100% 1px no-repeat;cursor:grab}
+input[type=range]:active{cursor:grabbing}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:15px;height:15px;border:0;border-radius:2px;background:var(--fg);transition:transform .2s}
+input[type=range]::-moz-range-thumb{width:15px;height:15px;border:0;border-radius:2px;background:var(--fg)}
+input[type=range]:hover::-webkit-slider-thumb{transform:scale(1.2)}
+
+/* one SPE record */
+.rec{display:grid;grid-template-columns:minmax(0,1.42fr) minmax(0,1fr);gap:44px;align-items:center}
+.hex{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));row-gap:9px;font-size:13px;text-align:center}
+.hex span{padding:3px 0;color:light-dark(#b2b2b9,#4a4a51);transition:color .2s,background-color .2s}
+.hex span[data-f]{color:var(--fg);cursor:default}
+.hex .on{background:var(--hot);color:#0c0c0d!important}
+.hex .first{border-radius:3px 0 0 3px}.hex .last{border-radius:0 3px 3px 0}
+.dec div{display:flex;justify-content:space-between;gap:14px;padding:2.5px 0;cursor:default;transition:color .2s}
+.dec dd{color:var(--fg);white-space:nowrap}
+.dec .on,.dec .on dd{color:var(--hot-text)}
+
+.lanes{width:100%;max-width:340px;margin-inline:auto;overflow:visible}
+.lanes text{font:400 12px var(--mono);fill:var(--mid)}
+.lanes .hot{stroke:var(--hot)}.lanes .ink{stroke:var(--fg)}.lanes .dim{stroke:var(--ghost)}
+.pod{display:grid;gap:12px}
+.pod>div:first-of-type{display:flex;gap:10px;margin-bottom:18px;padding:16px;border:1px solid var(--ghost);border-radius:10px}
+.pod i{width:46px;aspect-ratio:1;border-radius:4px;background:var(--fg);box-shadow:inset 0 0 0 1px transparent;transition:background-color .35s,box-shadow .35s}
+.pod i+i{background:var(--hot)}.pod i:last-child{transition-delay:.09s}
+.pod.off i+i{background:transparent;box-shadow:inset 0 0 0 1px var(--ghost)}
+.pod button{display:flex;align-items:center;justify-content:space-between;width:100%;padding:0;border:0;background:none;color:var(--mid);font:inherit;cursor:pointer}
+.pod button span{display:flex;align-items:center;gap:10px;color:var(--fg)}
+.pod button span::after{content:"";width:34px;height:20px;border-radius:10px;background:radial-gradient(circle at 24px 10px,var(--bg) 7px,transparent 7.6px) var(--hot);transition:background-color .25s}
+.pod.off button span::after{background:radial-gradient(circle at 10px 10px,var(--bg) 7px,transparent 7.6px) var(--ghost)}
+
+/* everything */
+.all{padding-top:128px}
+.group{display:grid;grid-template-columns:212px minmax(0,1fr);border-top:1px solid var(--line);scroll-margin-top:24px}
+.group:first-of-type{margin-top:22px}
+.group>div:first-child{padding:15px 20px 15px 0;font-size:15px}
+.group>div:first-child p{color:var(--mid)}
+details{border-top:1px solid var(--line)}
+.group details:first-child{border-top:0}
+summary{display:grid;grid-template-columns:200px minmax(0,1fr) 34px 100px 12px;gap:20px;align-items:baseline;padding:15px 0;font-size:15px;list-style:none;cursor:pointer;transition:opacity .2s}
+summary::-webkit-details-marker{display:none}
+summary b{font-weight:500}
+summary span{color:var(--mid);text-wrap:pretty}
+summary .n,summary .y{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+summary:hover span{color:var(--fg)}
+summary::after{content:"";align-self:start;margin-top:6px;width:11px;height:11px;background:linear-gradient(currentColor,currentColor) center/11px 1.25px no-repeat,linear-gradient(currentColor,currentColor) center/1.25px 11px no-repeat;color:var(--mid);transition:transform .3s var(--ease),color .2s}
+summary:hover::after{color:var(--fg)}
+details[open]>summary::after{transform:rotate(45deg)}
+.log{padding:2px 0 22px;font-size:14px}
+.log li{display:grid;grid-template-columns:90px minmax(0,1fr) auto;gap:16px;align-items:baseline;padding:4px 0;scroll-margin-top:30vh}
+.log time{font:400 12px/1.5 var(--mono);letter-spacing:0;color:var(--mid)}
+.log .t a:hover{text-decoration:underline;text-underline-offset:.2em;text-decoration-thickness:1px}
+.log .sc,.log .pr{color:var(--mid)}
+.log .flash .t{color:var(--hot-text)}
+.up{display:inline-block;margin:0 0 10px;font-size:14px;color:var(--mid)}
+.up:hover{color:var(--fg)}
+
+footer{display:flex;justify-content:space-between;gap:40px;margin-top:112px;padding:22px 0 56px;border-top:1px solid var(--line);font-size:14px;color:var(--mid)}
+footer p{max-width:44em;text-wrap:pretty}
+footer a:hover{color:var(--fg)}
+.state{padding:80px 0;color:var(--mid)}
+
+@media (max-width:1020px){
+  .path{font-size:36px}.path span{display:inline}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cell:last-child{grid-column:span 2}
+  .group{grid-template-columns:150px minmax(0,1fr)}
+  summary{grid-template-columns:168px minmax(0,1fr) 28px 96px 12px;gap:16px}
+}
+@media (max-width:720px){
+  .page{padding-inline:max(20px,env(safe-area-inset-left))}
+  .bar{padding-top:20px}.bar nav{gap:18px}
+  .intro{padding:52px 0 48px}
+  h1,h2{font-size:18px}h1 span,h2 span{display:block}
+  .path{margin-top:12px;font-size:28px;line-height:1.24}
+  .grid{grid-template-columns:minmax(0,1fr);margin-top:18px}
+  .cell,.cell:last-child{grid-column:auto;padding:20px 20px 24px}
+  .fig{min-height:0;padding-block:30px 28px}
+  .pace{grid-template-columns:minmax(0,1fr);row-gap:22px}
+  .pace .stat{order:-1;text-align:left}
+  .pace label{grid-column:1;margin-top:0;grid-template-columns:auto minmax(0,1fr) 5.4em;gap:12px}
+  .rec{grid-template-columns:minmax(0,1fr);gap:22px}
+  .hex{font-size:12px;row-gap:5px}
+  @supports (width:1cqw){.hex{font-size:clamp(9.5px,3.55cqw,13px)}}
+  .all{padding-top:88px}
+  .group{display:block}.group>div:first-child{display:flex;flex-wrap:wrap;column-gap:10px;padding:14px 0 2px}
+  .group details:first-child{border-top:0}
+  summary{grid-template-columns:minmax(0,1fr) auto 12px;gap:2px 14px;padding:13px 0}
+  summary span:not(.n,.y){grid-area:2/1/auto/-1}summary .n{display:none}summary .y{grid-area:1/2}summary::after{grid-area:1/3}
+  .log li{grid-template-columns:minmax(0,1fr);gap:0;padding:7px 0}.log .sha{display:none}
+  footer{display:block;margin-top:80px}footer a{display:inline-block;margin-top:12px}
+}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{transition:none!important}}
+@media print{:root{color-scheme:light}.bar nav,#theme{display:none}.grid{display:block;border:0;border-radius:0;background:none}.cell{display:block;padding-inline:0;border-top:1px solid var(--line)}.cell,details{break-inside:avoid}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style>
+<script>try{const t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch{}</script>
+</head>
+<body>
+<div class="page">
+<header class="bar" id="top">
+  <a class="mark" href="#top"><i></i>xinydev</a>
+  <nav><a href="#work">Work</a><a href="#all">All commits</a><a href="https://github.com/xinydev">GitHub</a>
+  <button id="theme" type="button" aria-label="Switch between light and dark"><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg></button></nav>
+</header>
+<main>
+  <section class="intro">
+    <h1><b>Xin Yang.</b> <span>Systems and performance engineer.</span></h1>
+    <p class="path"><span><b>From control planes</b> in <a href="#cloud">Kubernetes</a> and <a href="#cloud">Knative</a>,</span> <span>through storage in <a href="#storage">SPDK</a> and telemetry on <a href="#storage">Arm</a>,</span> <span><b>to cache lines</b> in <a href="#memory">jemalloc</a>.</span></p>
+  </section>
+  <section id="work">
+    <h2><b>Selected work.</b> <span>What each commit changed.</span></h2>
+    <div class="grid" id="grid"></div>
+  </section>
+  <section class="all" id="all"><p class="state">Loading commit data…</p></section>
+  <noscript><p class="state">This page draws itself from data.js and needs JavaScript. The same commits are on <a href="https://github.com/xinydev">GitHub</a>.</p></noscript>
+</main>
+<footer><p id="gen">One entry per authored commit merged upstream.</p><a href="https://github.com/xinydev/xinydev.github.io">Source</a></footer>
+</div>
+
+<script src="data.js"></script>
+<script>
+const $ = (s, e = document) => e.querySelector(s), $$ = (s, e = document) => [...e.querySelectorAll(s)];
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const num = n => n.toLocaleString("en-US");
+
+$("#theme").onclick = () => {
+  const dark = getComputedStyle(document.documentElement).colorScheme === "dark" || (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+  try { localStorage.setItem("theme", document.documentElement.dataset.theme); } catch {}
+};
+
+/* ---------- drawings ---------- */
+const squares = (n, cls = () => "") => Array.from({ length: n }, (_, i) => `<i class="${cls(i)}" style="--i:${i}"></i>`).join("");
+const stat = (now, unit, was) => `<div class="stat"><b data-now="${now}" data-was="${was}">${num(now)}</b>${unit}, <span>was ${num(was)}</span></div>`;
+
+// One SPE record from the parser's own test data: a load that missed the last-level cache.
+const REC = "b0 08 a8 87 b3 ff ff 00 80 00 00 00 00 00 00 00 00 00 00 49 00 62 1e 03 00 00 99 1a 00 98 e4 02 b2 f8 a0 8a b3 ff ff 00 00 9a 01 00 00 00 00 00 00 00 00 00 00 43 0e 71 8b 83 ab 99 57 b0 00 00".split(" ");
+const FIELDS = [["pc", 0, 9, "0xffffb387a808"], ["operation", 19, 2, "load"], ["events", 21, 5, "L1 and LLC miss"], ["issue", 26, 3, "26 cycles"], ["total", 29, 3, "740 cycles"],
+  ["address", 32, 9, "0xffffb38aa0f8"], ["translation", 41, 3, "1 cycle"], ["source", 53, 2, "0x0e"], ["timestamp", 55, 9, "193890286797707"]];
+
+const WORK = [
+  { project: "jemalloc", sha: "4872dfceea", wide: 1, compare: 1,
+    text: "<b>Half the stack.</b> Flushing a full batch of small objects needed two arrays of slab pointers. It now reuses the slots it has already read. One square is one 64-byte cache line; measured with GCC 12.2 on x86-64.",
+    fig: `<div class="stack" role="img" aria-label="Stack used by one flush: 4,416 bytes before, 2,336 bytes after. The second array of 2,048 bytes is gone."><p><span>lookup array</span><span>2,048 bytes</span></p><div class="sq">${squares(32)}</div>
+      <p><span>second array</span><span class="then">2,048 bytes</span><span class="gone">2,048 bytes saved</span></p><div class="sq">${squares(32, () => "out")}</div>
+      <p><span>everything else</span></p><div class="sq">${squares(5, i => i === 4 ? "half" : "")}</div>${stat(2336, "bytes", 4416)}</div>` },
+  { project: "Linux kernel", sha: "95f5819738", compare: 1,
+    text: "<b>One counter, not one per CPU.</b> A cpumask tells perf the DMC-620 memory controller is shared, so each event opens once.",
+    fig: `<div class="cpus" role="img" aria-label="On an 80-CPU machine, one event used to open 80 counters and now opens one."><div><p>80 CPUs</p><div class="sq">${squares(80, i => i ? "out" : "one")}</div></div>${stat(1, "counter", 80)}</div>` },
+  { project: "SPDK-CSI", sha: "89b1f5d80e",
+    text: "<b>State survives a restart.</b> Volume details moved from memory to a file, so earlier volumes can still be removed.",
+    fig: `<svg class="lanes" viewBox="0 0 320 178" fill="none" role="img" aria-label="State kept in memory is lost when the node server restarts; state kept in a file is still there when the volume is unstaged.">
+      <path class="dim" d="M150.5 20v136" stroke-dasharray="2 4"/><text x="150" y="11" text-anchor="middle">restart</text>
+      <text x="0" y="46">in memory</text><path class="ink" d="M4 62.500h140" stroke-width="1.500"/><path class="ink" d="M146 58l9 9m0-9l-9 9" stroke-width="1.500"/><path class="dim" d="M164 62.500h146" stroke-dasharray="2 4"/><circle class="dim" cx="315" cy="62.500" r="4"/>
+      <text x="0" y="112">volume-context.json</text><path class="hot" pathLength="1" d="M4 128.500h307" stroke-width="1.500"/><circle cx="315" cy="128.500" r="4.500" fill="var(--hot)"/><circle cx="4" cy="62.500" r="3" fill="var(--fg)"/><circle cx="4" cy="128.500" r="3" fill="var(--hot)"/>
+      <text x="0" y="174">stage</text><text x="320" y="174" text-anchor="end">unstage</text></svg>` },
+  { project: "jemalloc", sha: "430b1343f6", wide: 1,
+    text: "<b>Fewer clock checks.</b> The thread cache checked the time after every 64 KiB. Checks are now paced by traffic, up to 512 KiB apart. The chart runs the commit’s algorithm; drag to change the rate.",
+    fig: `<div class="pace"><svg id="pace" role="img" aria-label="Clock checks within one 10 millisecond interval, before and after"></svg>${stat(8, "checks", 64)}
+      <label><span>allocating</span><input id="rate" type="range" min="0" max="6" step="0.01" value="3" aria-label="Allocation rate"><output id="rateout"></output></label></div>` },
+  { project: "Arm Telemetry Solution", sha: "effd42d53d", wide: 1,
+    text: "<b>One sample, one cache line.</b> The SPE parser, written from its first commit, turns 64 raw bytes from the CPU into a load that missed the last-level cache and took 740 cycles.",
+    fig: `<div class="rec"><div class="hex" aria-hidden="true">${REC.map((b, i) => { const f = FIELDS.find(f => i >= f[1] && i < f[1] + f[2]); return `<span${f ? ` data-f="${f[0]}" class="${i === f[1] ? "first" : ""} ${i === f[1] + f[2] - 1 ? "last" : ""}"` : ""}>${b}</span>`; }).join("")}</div>
+      <dl class="dec">${FIELDS.map(f => `<div data-f="${f[0]}"><dt>${f[0]}</dt><dd>${f[3]}</dd></div>`).join("")}</dl></div>` },
+  { project: "Knative Serving", sha: "e1209e49a0",
+    text: "<b>Multi-container by default.</b> Since 2020, a revision can run several containers without setting a flag first.",
+    fig: `<div class="pod"><p>one revision</p><div><i></i><i></i><i></i></div><button type="button" aria-pressed="true">multi-container<span>enabled</span></button></div>` },
+];
+
+function drawWork(at) {
+  $("#grid").innerHTML = WORK.filter(w => at.has(w.sha)).map(w => `<article class="cell${w.wide ? " wide" : ""}"${w.compare ? " data-compare" : ""}>
+    <header><h3>${w.project} <small>${at.get(w.sha).date.slice(0, 4)}</small></h3><a class="sha" href="${esc(at.get(w.sha).url)}">${w.sha.slice(0, 7)}</a></header><div class="fig">${w.fig}</div><p>${w.text}</p></article>`).join("");
+
+  // before and after: play once in view, then hold the pointer over the cell to see the old state
+  const roll = (el, to) => {
+    const from = +(el.dataset.v ?? to), t0 = performance.now(); el.dataset.v = to; cancelAnimationFrame(el.raf);
+    if (reduce || from === to) { el.textContent = num(to); return; }
+    const step = t => { const k = Math.min(1, Math.max(0, (t - t0) / 650)); el.textContent = num(Math.round(from + (to - from) * (1 - (1 - k) ** 3))); if (k < 1) el.raf = requestAnimationFrame(step); };
+    el.raf = requestAnimationFrame(step);
+  };
+  const show = (cell, was) => { cell.classList.toggle("was", was); const b = $(".stat b", cell); roll(b, +(was ? b.dataset.was : b.dataset.now)); $(".stat span", cell).textContent = was ? "before" : "was " + num(+b.dataset.was); };
+  const seen = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { seen.unobserve(e.target); setTimeout(() => e.target.enter(), 350); } }), { threshold: .5 });
+  $$("[data-compare]").forEach(cell => {
+    if (!reduce) { show(cell, true); cell.enter = () => { if (!cell.matches(":hover")) show(cell, false); }; seen.observe(cell); }
+    cell.onpointerenter = e => { if (e.pointerType === "mouse") show(cell, true); };
+    cell.onpointerleave = e => { if (e.pointerType === "mouse") show(cell, false); };
+    $(".fig", cell).onclick = () => { if (!matchMedia("(hover:hover)").matches) show(cell, !cell.classList.contains("was")); };
+  });
+
+  if ($("#pace")) pace();
+  if ($(".hex")) {
+    const light = f => $$(".rec [data-f]").forEach(e => e.classList.toggle("on", e.dataset.f === f));
+    light("total");
+    $(".rec").onpointerover = e => { const t = e.target.closest("[data-f]"); if (t) light(t.dataset.f); };
+    $(".rec").onpointerleave = () => light("total");
+  }
+  const pod = $(".pod");
+  if (pod) $("button", pod).onclick = e => { const off = pod.classList.toggle("off"); $("button", pod).setAttribute("aria-pressed", !off); $("button span", pod).textContent = off ? "disabled" : "enabled"; };
+}
+
+// tcache_gc_plan() from the commit: plan the next clock check from the traffic since the last GC.
+const KIB = 1024, MIN_WAIT = 64 * KIB, MAX_WAIT = 8 * MIN_WAIT, INTERVAL = 10;
+function plan(bytes, elapsed) {
+  const window = elapsed >= INTERVAL ? INTERVAL : INTERVAL - elapsed;
+  let wait = window < elapsed ? bytes * window / elapsed : bytes;
+  if (elapsed >= INTERVAL) wait /= 2;
+  return Math.max(MIN_WAIT, Math.min(MAX_WAIT, wait));
+}
+function checks(rate, paced) { // rate in bytes per ms; returns the check times of one settled interval
+  let t = 0, bytes = 0, wait = MIN_WAIT, gc = 0; const out = [];
+  while (gc < 6) {
+    t += wait / rate; bytes += wait;
+    if (gc === 5) out.push(t);
+    wait = paced ? plan(bytes, t) : MIN_WAIT;
+    if (t >= INTERVAL - 1e-9) { t = 0; bytes = 0; gc++; }
+  }
+  return out;
+}
+function pace() {
+  const svg = $("#pace"), input = $("#rate"), cell = svg.closest(".cell"), b = $(".stat b", cell);
+  const draw = () => {
+    const W = svg.clientWidth, mib = 50 * 2 ** +input.value, rate = mib * KIB * KIB / 1000;
+    const old = checks(rate, false), now = checks(rate, true), x = t => (t / 11.3 * (W - 1)).toFixed(2);
+    const ticks = (ts, y, h) => ts.map(t => `M${x(t)} ${y}v${h}`).join("");
+    svg.innerHTML = `<path d="M${x(10)} 0V132" stroke="var(--ghost)" stroke-dasharray="2 4"/><text x="${x(10)}" y="10" dx="-6" text-anchor="end">10 ms</text><text x="0" y="10">before</text><path d="${ticks(old, 20, 34)}" stroke="var(--fg)" stroke-width="${Math.min(1.5, W / 11.3 * 10 / old.length * .55).toFixed(2)}"/>
+      <text x="0" y="82">after</text><path d="${ticks(now, 92, 34)}" stroke="var(--hot)" stroke-width="2"/>
+      <path d="M0 54.500H${W}M0 126.500H${W}" stroke="var(--ghost)"/>`;
+    b.textContent = num(now.length); $(".stat span", cell).textContent = "was " + num(old.length);
+    $("#rateout").textContent = mib < 1000 ? `${Math.round(mib)} MiB/s` : `${(mib / 1024).toFixed(1)} GiB/s`;
+  };
+  input.oninput = draw; new ResizeObserver(draw).observe(svg); draw();
+}
+
+/* ---------- every commit ---------- */
+// Titles only: years and order come from the data, and a layer without a title here still gets its row.
+const GROUPS = { memory: ["Memory allocators"], storage: ["Storage and Arm"], cloud: ["Cloud native", "Knative org member"], libraries: ["Libraries"] };
+const WHAT = {
+  "jemalloc/jemalloc": "Thread-cache fill, flush and GC; extent and bitmap lookups; stats, profiler and zeroing fixes",
+  "spdk/spdk-csi": "Lead contributor: snapshots, leader election, node state on disk, Arm CI",
+  "xinydev/telemetry-solution": "The SPE parser, and PMU counter detection in topdown_tool",
+  "spdk/spdk": "Storage Management Agent fixes and tests",
+  "torvalds/linux": "A cpumask for the Arm DMC-620 PMU driver",
+  "kubernetes-sigs/kubetest2": "Reproducible builds, and a kubectl download for the Ginkgo tester",
+  "kubernetes-sigs/kind": "Rootless Podman workarounds removed",
+  "kubernetes-retired/hierarchical-namespaces": "A presubmit that catches stale generated code",
+  "kubernetes/test-infra": "Deck redraw fix",
+  "knative/serving": "Multi-container on by default",
+  "knative/eventing": "Retries and unit tests for ApiServerSource",
+  "knative-extensions/eventing-kafka": "Fewer API-server requests from the dispatcher",
+  "knative-extensions/reconciler-test": "A response code for dropped events in eventshub",
+  "cloudevents/sdk-go": "Finish binding messages that Send() no longer uses",
+  "cloudevents/sdk-python": "Ignore datacontenttype in to_binary()",
+  "celery/celery": "Always requeue when a worker is lost",
+  "danikula/AndroidVideoCache": "Close the socket output correctly",
+};
+
+// Docs, typo, lint and version-bump commits stay on the record in one row per layer. The title rules classify
+// commits the daily refresh adds; the SHA lists settle titles the rules can't read.
+const MINOR_RULES = [
+  ["community", /\bmembers? list\b/i],
+  ["docs", /\b(docs?|documentation|readme|typos?|spelling|anchors?|redirects?|guide|description)\b|\blinks?\b(?!-)/i],
+  ["lint", /\b(lint|linters?|golangci-lint|codespell|pre-commit|gofmt)\b|\bimports?\b.*\border\b|\bre-?order\b.*\bimports\b/i],
+  ["deps", /\b(bump|upgrade|update)\b.*\b(versions?|dependenc(y|ies)|components)\b/i],
+  ["chore", /^update [\w./-]+\.\w+$/i],
+];
+const MINOR_SHA = {
+  "5e460bfea2": "chore", // jemalloc: switch to an existing typedef
+  "e4865c7ab5": "chore", // SPDK-CSI: clearer CI logs
+  "54f8e8acb9": "chore", // SPDK-CSI: add logs
+  "d37689a435": "chore", // SPDK-CSI: more helm debug output
+  "fee052be01": "chore", // SPDK-CSI: CI download URL
+  "cc3d35f7c7": "chore", // kind: make clean
+  "eddf342c54": "chore", // hierarchical-namespaces: presubmit error message
+  "c4528f8f0e": "chore", // hierarchical-namespaces: delete unused functions
+  "4cbc7de1de": "chore", // StreamNative charts: DaemonSet apps/v1
+};
+const MAJOR_SHA = new Set([]); // substantive commits that a title rule would otherwise demote
+function minorKind(p, c) {
+  const sha = c.sha.slice(0, 10);
+  if (MAJOR_SHA.has(sha)) return "";
+  if (MINOR_SHA[sha]) return MINOR_SHA[sha];
+  const rule = MINOR_RULES.find(([, re]) => re.test(c.title));
+  return rule ? rule[0] : p.lang === "Markdown" ? "docs" : "";
+}
+// "scope: text (#123)" -> scope, text, PR number
+function parts(title) {
+  let text = title, scope = "", pr = "";
+  const m = text.match(/\s*\(#(\d+)\)\s*$/);
+  if (m) { pr = m[1]; text = text.slice(0, m.index); }
+  const s = text.match(/^\[([^\]]+)\]:?\s+(.+)$/) || text.match(/^([\w./-]+):\s+(.+)$/);
+  if (s) { scope = s[1]; text = s[2]; }
+  return { scope, text, pr };
+}
+// Display only: curly apostrophes, and a capital on titles that open with a plain lowercase word.
+function polish(text, scoped) {
+  const s = text.replace(/(\w)'(\w)/g, "$1\u2019$2");
+  return scoped ? s : s.replace(/^[a-z][a-z-]*(?=[\s,])/, w => w[0].toUpperCase() + w.slice(1));
+}
+function entry(p, c, lead) {
+  const { scope, text, pr } = parts(c.title), pre = [lead, scope.toLowerCase() === p.label.toLowerCase() ? "" : scope].filter(Boolean).join(": ");
+  const hub = p.upstream.startsWith("https://github.com/");
+  return `<li id="c-${esc(c.sha)}"><time datetime="${esc(c.date)}">${esc(c.date)}</time><span class="t">${pre ? `<span class="sc">${esc(pre)}:</span> ` : ""}<a href="${esc(c.url)}">${esc(polish(text, pre))}</a>${pr ? hub ? ` <a class="pr" href="${esc(p.upstream)}/pull/${pr}">#${pr}</a>` : ` <span class="pr">#${pr}</span>` : ""}</span><span class="sha">${esc(c.sha.slice(0, 7))}</span></li>`;
+}
+const day = d => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(Date.parse(d));
+const newest = ps => ps.map(p => p.last).sort().pop();
+// "2023", "2022 – 2023", or "2025 – now" while the newest commit is less than a year old
+const years = ps => {
+  const from = ps.map(p => p.first).sort()[0].slice(0, 4), last = newest(ps), to = last.slice(0, 4);
+  return from === to ? to : `${from} – ${Date.now() - Date.parse(last) < 365 * 864e5 ? "now" : to}`;
+};
+
+function render(data) {
+  const projects = data.projects.filter(p => p.count > 0).map(p => ({ ...p, major: p.commits.filter(c => !minorKind(p, c)).length }));
+  const total = projects.reduce((n, p) => n + p.count, 0), all = $("#all");
+  if (!total) { all.innerHTML = `<p class="state">No merged commits recorded yet.</p>`; $("#work").hidden = true; return; }
+  drawWork(new Map(projects.flatMap(p => p.commits.map(c => [c.sha.slice(0, 10), c]))));
+
+  const layers = [...new Set(projects.map(p => p.era))].map(id => [id, projects.filter(p => p.era === id)]).sort(([, a], [, b]) => newest(b).localeCompare(newest(a)));
+  all.innerHTML = `<h2><b>Everything merged.</b> <span>${total} commits in ${projects.length} upstream projects, the latest on ${day(newest(projects))}.</span></h2>` + layers.map(([id, own]) => {
+    const [title, note] = GROUPS[id] ?? [id[0].toUpperCase() + id.slice(1)];
+    const main = own.filter(p => p.major).sort((a, b) => b.major - a.major || b.last.localeCompare(a.last)), rest = own.filter(p => !p.major);
+    return `<section class="group" id="${esc(id)}"><div>${esc(title)}<p>${years(own)}</p>${note ? `<p>${note}</p>` : ""}</div><div>` + main.map(p =>
+      `<details><summary><b>${esc(p.label)}</b><span>${esc(WHAT[p.repo] || polish(parts(p.commits.find(c => !minorKind(p, c)).title).text))}</span><span class="n">${p.count}</span><span class="y">${years([p])}</span></summary>
+      <ol class="log">${p.commits.map(c => entry(p, c)).join("")}</ol><a class="up" href="${esc(p.upstream)}">${p.upstream.startsWith("https://github.com/" + p.repo) ? "Upstream repository" : `Canonical upstream on ${esc(new URL(p.upstream).host)}; these commits link to a GitHub mirror`}</a></details>`).join("") +
+      (rest.length ? `<details><summary><b>Docs and upkeep</b><span>${rest.map(p => esc(p.label)).join(", ")}</span><span class="n">${rest.reduce((n, p) => n + p.count, 0)}</span><span class="y">${years(rest)}</span></summary>
+      <ol class="log">${rest.flatMap(p => p.commits.map(c => [p, c])).sort((a, b) => b[1].date.localeCompare(a[1].date)).map(([p, c]) => entry(p, c, p.label)).join("")}</ol></details>` : "") + `</div></section>`;
+  }).join("");
+  $("#gen").textContent = `One entry per authored commit merged into a canonical upstream repository, from GitHub commit search plus a verified history file. Checked daily; last change ${data.generated}.`;
+
+  const go = () => {
+    const el = /^#c-[0-9a-f]+$/.test(location.hash) && $(location.hash);
+    if (el) { el.closest("details").open = true; $$(".flash").forEach(e => e.classList.remove("flash")); el.classList.add("flash"); el.scrollIntoView({ block: "start", behavior: "instant" }); }
+    else if (location.hash.length > 1) document.getElementById(location.hash.slice(1))?.scrollIntoView({ behavior: "instant" });
+  };
+  addEventListener("hashchange", () => { if (location.hash.startsWith("#c-")) go(); }); go();
+}
+if (window.CONTRIB) render(window.CONTRIB);
+else { $("#all").innerHTML = `<p class="state">data.js not found. Run python3 scripts/collect.py to generate it.</p>`; $("#work").hidden = true; }
+</script>
+</body>
+</html>
